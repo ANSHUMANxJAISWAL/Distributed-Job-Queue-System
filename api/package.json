@@ -1,0 +1,21 @@
+{
+  "name": "distributed-job-queue-api",
+  "version": "1.0.0",
+  "description": "API Gateway for Distributed Job Queue System",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "@bull-board/api": "^7.0.0",
+    "@bull-board/express": "^7.0.0",
+    "bullmq": "^5.1.1",
+    "express": "^4.18.2",
+    "express-async-errors": "^3.1.1",
+    "ioredis": "^5.3.2",
+    "pino": "^9.2.0",
+    "prom-client": "^15.1.2",
+    "zod": "^3.23.8"
+  }
+}
