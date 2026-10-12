@@ -1154,14 +1154,14 @@ select option { background: var(--surface-2); }
 .topology {
   display: flex;
   align-items: stretch;
-  gap: 0;
+  gap: clamp(0.5rem, 0.8vw, 0.9rem);
   margin-bottom: 2rem;
-  overflow-x: auto;
+  overflow: visible;
 }
 
 .topo-node {
-  flex: 1;
-  min-width: 180px;
+  flex: 1 1 0;
+  min-width: 190px;
   background: radial-gradient(350px circle at var(--mouse-x, -999px) var(--mouse-y, -999px), rgba(200,255,0,0.06), transparent 70%), var(--surface-2);
   border: 1px solid var(--border-lit);
   border-radius: var(--r-md);
@@ -1231,11 +1231,11 @@ select option { background: var(--surface-2); }
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 0 0.5rem;
+  padding: 0;
   gap: 0.35rem;
   position: relative;
   flex-shrink: 0;
-  width: 60px;
+  width: clamp(76px, 6vw, 96px);
 }
 .connector-line {
   height: 2px;
@@ -1313,7 +1313,11 @@ select option { background: var(--surface-2); }
   font-size: 0.56rem;
   color: var(--text-3);
   letter-spacing: 0.06em;
-  white-space: nowrap;
+  max-width: 100%;
+  text-align: center;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* ── Live Node Telemetry HUD ── */
@@ -1597,6 +1601,7 @@ select option { background: var(--surface-2); }
   box-shadow: 0 0 6px var(--cyan);
   transform-origin: left;
   animation: toastCountdown 3.2s linear forwards;
+}
 /* ── 3D Tilt & Cursor Spotlight Effects ── */
 .stat-tile, .topo-node, .glass-card, .hero-strip {
   position: relative;
@@ -1655,7 +1660,6 @@ select option { background: var(--surface-2); }
   box-shadow: 0 0 12px var(--lime);
 }
 
-}
 .toast.success .toast-progress { background: var(--lime); box-shadow: 0 0 6px var(--lime); }
 .toast.error   .toast-progress { background: var(--rose); box-shadow: 0 0 6px var(--rose); }
 
@@ -1715,6 +1719,7 @@ select option { background: var(--surface-2); }
 
 @media (max-width: 768px) {
   .topbar-inner { flex-wrap: wrap; gap: 0.75rem; }
+  .topbar-right { width: 100%; justify-content: space-between; flex-wrap: wrap; }
   .topbar-center { display: none; }
   .hero-strip { padding: 1.25rem; }
   .hero-headline { font-size: 1.4rem; }
@@ -1722,10 +1727,39 @@ select option { background: var(--surface-2); }
   .pipe-stream { width: 2px; height: 16px; margin: 0 auto; }
   .stat-grid { grid-template-columns: repeat(2, 1fr); }
   .workspace, .stat-grid { padding: 0 1rem; }
-  .topology { flex-direction: column; }
-  .topo-connector { flex-direction: row; width: 100%; height: 32px; }
-  .connector-line { width: 100%; height: 2px; }
-  .connector-packet { animation: none !important; }
+  .tabnav { flex-wrap: wrap; align-items: stretch; gap: 0.35rem; border-bottom: 0; }
+  .tabnav-line { display: none; }
+  .tabnav-btn { flex: 1 1 auto; justify-content: center; }
+  .table-frame { overflow-x: auto; }
+  .data-table { min-width: 720px; }
+  .field-row { grid-template-columns: 1fr; gap: 0; }
+  .arch-wrapper { padding: 1.25rem; }
+  .hud-body { grid-template-columns: 1fr 1fr; gap: 0.9rem; }
+  .modal-content { padding: 1rem; }
+}
+
+@media (max-width: 1200px) {
+  .topology { flex-direction: column; gap: 0.75rem; }
+  .topo-node { width: 100%; min-width: 0; }
+  .topo-connector {
+    flex-direction: row;
+    justify-content: center;
+    gap: 0.75rem;
+    width: 100%;
+    height: 2rem;
+  }
+  .connector-line { width: min(38%, 240px); height: 2px; flex: 0 1 240px; }
+  .connector-label { max-width: 9rem; }
+  .connector-packet { display: none; }
+}
+
+@media (max-width: 480px) {
+  .stat-grid { grid-template-columns: 1fr; }
+  .hero-strip { margin-left: 1rem; margin-right: 1rem; }
+  .tabnav-btn { padding: 0.65rem 0.75rem; font-size: 0.65rem; }
+  .hud-body, .modal-data-grid { grid-template-columns: 1fr; }
+  #toast-container { left: 0.75rem; right: 0.75rem; bottom: 0.75rem; }
+  .toast { width: 100%; min-width: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
