@@ -1,5 +1,5 @@
 // FILE: worker/src/worker.js
-import { Worker, Queue } from 'bullmq';
+import { Worker, delayedError } from 'bullmq';
 import Redis from 'ioredis';
 import CircuitBreaker from 'opossum';
 import crypto from 'crypto';
@@ -21,9 +21,6 @@ const redisClient = new Redis({
   host: redisHost,
   port: redisPort,
 });
-
-// Main queue instance for re-queuing jobs during circuit opens
-const jobQueue = new Queue('jobQueue', { connection });
 
 // Unique identifier for this worker instance
 const workerId = `worker-${crypto.randomUUID().substring(0, 8)}`;
@@ -98,9 +95,10 @@ async function recordJobFailure(jobType, failedReason) {
  * Core wrapper that routes job execution through the circuit breaker and handles fallbacks.
  *
  * @param {object} job - The BullMQ Job.
+ * @param {string} token - BullMQ lock token for the active job.
  * @returns {Promise<object>} The process result.
  */
-async function processWithBreaker(job) {
+async function processWithBreaker(job, token) {
   // If circuit is open, trigger fallback re-queueing immediately
   if (breaker.opened) {
     logger.warn({
@@ -110,13 +108,10 @@ async function processWithBreaker(job) {
       traceId: job.data.traceId,
     }, 'Circuit breaker is open. Re-queuing task in 60 seconds.');
 
-    // Re-queue with 60s delay
-    await jobQueue.add(job.name, job.data, {
-      delay: 60000,
-      priority: job.opts.priority,
-    });
-
-    return { fallback: true, requeued: true, message: 'Circuit open, re-queued' };
+    // Move the current job atomically; adding a copy and returning would mark
+    // the original complete and could lose or duplicate work on interruption.
+    await job.moveToDelayed(Date.now() + 60000, token);
+    throw delayedError();
   }
 
   const start = Date.now();
@@ -161,7 +156,7 @@ async function processWithBreaker(job) {
 export function startWorker() {
   const worker = new Worker(
     'jobQueue',
-    async (job) => {
+    async (job, token) => {
       logger.info({
         event: 'job_started',
         jobId: job.id,
@@ -171,7 +166,7 @@ export function startWorker() {
 
       activeCount++;
       try {
-        return await processWithBreaker(job);
+        return await processWithBreaker(job, token);
       } finally {
         activeCount--;
       }
@@ -226,8 +221,6 @@ const reportingInterval = setInterval(async () => {
       last_seen: Date.now(),
     });
     
-    // Auto-expire worker metadata key
-    await redisClient.expire(key, 30);
   } catch (err) {
     logger.error({ event: 'reporting_error', error: err.message }, 'Failed to write worker state to Redis');
   }
@@ -247,12 +240,16 @@ const gracefulShutdown = async (signal) => {
   clearInterval(reportingInterval);
 
   try {
-    // Clean up worker telemetry entry in Redis
+    // Mark the worker offline but retain its accumulated counters for metrics.
     const key = `metrics:worker:${workerId}`;
-    await redisClient.del(key);
+    await redisClient.hset(key, {
+      concurrency: 0,
+      concurrency_active: 0,
+      circuit_state: 'closed',
+      last_seen: Date.now(),
+    });
 
     await worker.close();
-    await jobQueue.close();
     await redisClient.quit();
 
     logger.info({ event: 'worker_shutdown_complete' }, 'Worker shutdown complete.');

@@ -15,7 +15,7 @@ const MAX_REQUESTS_PER_WINDOW = 10;
  * @param {function} next - Express next function.
  */
 export function rateLimiter(req, res, next) {
-  const { userId } = req.body;
+  const userId = req.body?.userId;
 
   // If userId is missing, skip and let route validation handle the error
   if (!userId) {
@@ -24,10 +24,14 @@ export function rateLimiter(req, res, next) {
 
   const now = Math.floor(Date.now() / 1000);
 
-  // 1. Clean up all stale rate limit windows
-  for (const [key, record] of limits.entries()) {
-    if (now - record.windowStart > WINDOW_SIZE_SECONDS) {
-      limits.delete(key);
+  // Bound memory even when clients rotate user IDs. Sweep lazily instead of
+  // scanning the entire map for every request.
+  if (limits.size > 10000) {
+    for (const [key, record] of limits) {
+      if (now - record.windowStart >= WINDOW_SIZE_SECONDS) limits.delete(key);
+    }
+    if (limits.size >= 10000 && !limits.has(userId)) {
+      return res.status(503).json({ error: 'Rate limiter is at capacity; retry shortly.' });
     }
   }
 
@@ -44,7 +48,7 @@ export function rateLimiter(req, res, next) {
   }
 
   // Existing window check
-  if (now - record.windowStart > WINDOW_SIZE_SECONDS) {
+  if (now - record.windowStart >= WINDOW_SIZE_SECONDS) {
     // Window expired, reset window
     record.count = 1;
     record.windowStart = now;

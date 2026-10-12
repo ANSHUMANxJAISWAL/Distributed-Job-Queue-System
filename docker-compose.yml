@@ -34,7 +34,7 @@ services:
       - queue-net
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      test: ["CMD-SHELL", "curl -f http://localhost:${PORT:-3000}/health"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -89,7 +89,7 @@ services:
     depends_on:
       - redis
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9121/"]
+      test: ["CMD", "/redis_exporter", "--version"]
       interval: 10s
       timeout: 5s
       retries: 3

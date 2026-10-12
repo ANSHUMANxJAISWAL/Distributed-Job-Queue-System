@@ -19,7 +19,7 @@ const router = Router();
 // Standing Redis connection for querying metrics
 const redisHost = process.env.REDIS_HOST || 'localhost';
 const redisPort = parseInt(process.env.REDIS_PORT || '6379', 10);
-const redisClient = new Redis({
+export const redisClient = new Redis({
   host: redisHost,
   port: redisPort,
 });
@@ -121,7 +121,8 @@ export async function metricsHandler(req, res) {
       const workerData = await redisClient.hgetall(key);
 
       // Record active concurrency per worker
-      const activeCount = parseInt(workerData.concurrency_active || '0', 10);
+      const isFresh = Date.now() - Number(workerData.last_seen || 0) <= 15000;
+      const activeCount = isFresh ? parseInt(workerData.concurrency_active || '0', 10) : 0;
       workerConcurrencyMetric.set({ workerId }, activeCount);
 
       // Parse individual metrics
@@ -185,13 +186,18 @@ export async function metricsHandler(req, res) {
  * POST /jobs - Submit a job with payload validation and traceId injection.
  */
 router.post('/', rateLimiter, async (req, res) => {
-  const { type, payload, priority, userId } = req.body;
+  const { type, payload, priority = 'NORMAL', userId } = req.body || {};
 
-  if (!userId) {
-    return res.status(400).json({ error: 'userId is required' });
+  if (typeof userId !== 'string' || !userId.trim() || userId.length > 128) {
+    return res.status(400).json({ error: 'userId must be a non-empty string of at most 128 characters' });
   }
-  if (!type) {
+  if (typeof type !== 'string' || !type) {
     return res.status(400).json({ error: 'type is required' });
+  }
+
+  const resolvedPriority = PRIORITIES[String(priority).toUpperCase()];
+  if (!resolvedPriority) {
+    return res.status(400).json({ error: 'Invalid priority. Choose HIGH, NORMAL, or LOW.' });
   }
 
   try {
@@ -199,8 +205,6 @@ router.post('/', rateLimiter, async (req, res) => {
     const validatedPayload = validateJobPayload(type, payload);
 
     // Resolve priority
-    const resolvedPriority = PRIORITIES[String(priority).toUpperCase()] || PRIORITIES.NORMAL;
-
     // Estimate position
     const counts = await queue.getJobCounts('waiting', 'delayed');
     const position = (counts.waiting || 0) + (counts.delayed || 0) + 1;
@@ -251,7 +255,7 @@ router.post('/', rateLimiter, async (req, res) => {
  */
 router.patch('/:id/priority', async (req, res) => {
   const { id } = req.params;
-  const { priority } = req.body;
+  const { priority } = req.body || {};
 
   if (!priority) {
     return res.status(400).json({ error: 'priority is required' });
@@ -298,7 +302,10 @@ router.patch('/:id/priority', async (req, res) => {
  */
 router.get('/dead', async (req, res) => {
   try {
-    const jobs = await deadLetterQueue.getJobs(['waiting', 'active', 'completed', 'failed', 'delayed']);
+    const limit = parseBoundedInt(req.query.limit, 50, 1, 100);
+    const page = parseBoundedInt(req.query.page, 1, 1, 100000);
+    if (limit === null || page === null) return res.status(400).json({ error: 'limit must be 1–100 and page must be 1–100000.' });
+    const jobs = await deadLetterQueue.getJobs(['waiting', 'active', 'completed', 'failed', 'delayed'], (page - 1) * limit, page * limit - 1);
     const formatted = jobs.map(j => ({
       id: j.id,
       originalJobId: j.data.originalJobId,
@@ -397,8 +404,11 @@ router.get('/:id', async (req, res) => {
  */
 router.get('/', async (req, res) => {
   const state = req.query.state || 'waiting';
-  const limit = parseInt(req.query.limit || '20', 10);
-  const page = parseInt(req.query.page || '1', 10);
+  const allowedStates = new Set(['waiting', 'active', 'completed', 'failed', 'delayed']);
+  if (!allowedStates.has(state)) return res.status(400).json({ error: 'Invalid state filter.' });
+  const limit = parseBoundedInt(req.query.limit, 20, 1, 100);
+  const page = parseBoundedInt(req.query.page, 1, 1, 100000);
+  if (limit === null || page === null) return res.status(400).json({ error: 'limit must be 1–100 and page must be 1–100000.' });
 
   const start = (page - 1) * limit;
   const end = start + limit - 1;
@@ -474,6 +484,10 @@ export async function healthHandler(req, res) {
 
       for (const key of workerKeys) {
         const workerData = await redisClient.hgetall(key);
+
+        // Counter fields are retained after shutdown; only live workers should
+        // contribute to the health snapshot.
+        if (Date.now() - Number(workerData.last_seen || 0) > 15000) continue;
         
         concurrency.current += parseInt(workerData.concurrency || '0', 10);
         concurrency.max += parseInt(workerData.max_concurrency || '0', 10);
@@ -517,6 +531,12 @@ export async function healthHandler(req, res) {
     },
     version: pkg.version,
   });
+}
+
+function parseBoundedInt(value, fallback, min, max) {
+  if (value === undefined) return fallback;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : null;
 }
 
 export default router;

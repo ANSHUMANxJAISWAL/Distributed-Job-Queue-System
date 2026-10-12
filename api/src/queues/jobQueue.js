@@ -69,7 +69,7 @@ queueEvents.on('failed', async ({ jobId, failedReason }) => {
     if (!job) return;
 
     // Check if the job has exhausted all its attempts
-    const maxAttempts = job.opts.attempts || defaultJobOptions.attempts;
+    const maxAttempts = job.opts.attempts ?? defaultJobOptions.attempts;
     if (job.attemptsMade >= maxAttempts) {
       console.warn(JSON.stringify({
         timestamp: new Date().toISOString(),

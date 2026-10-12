@@ -1,21 +1,32 @@
-// FILE: api/src/index.js
 import express from 'express';
 import 'express-async-errors';
 import crypto from 'crypto';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import jobsRouter, { healthHandler, metricsHandler } from './routes/jobs.js';
 import { bullBoardRouter } from './bullboard.js';
-import { queue } from './queues/jobQueue.js';
+import { queue, queueEvents, deadLetterQueue } from './queues/jobQueue.js';
+import { redisClient } from './routes/jobs.js';
 import { logger } from './logger.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const app = express();
 const port = process.env.PORT || 3000;
 
+// Serve static frontend dashboard
+app.use(express.static(path.join(__dirname, 'public')));
+
 // Middleware for parsing JSON requests
-app.use(express.json());
+app.use(express.json({ limit: '256kb' }));
 
 // Inject TraceId / Request Correlation ID middleware
 app.use((req, res, next) => {
-  req.traceId = req.header('x-trace-id') || crypto.randomUUID();
+  const suppliedTraceId = req.header('x-trace-id');
+  req.traceId = suppliedTraceId && /^[\w.-]{1,128}$/.test(suppliedTraceId)
+    ? suppliedTraceId
+    : crypto.randomUUID();
   res.setHeader('x-trace-id', req.traceId);
   next();
 });
@@ -87,7 +98,7 @@ const gracefulShutdown = async (signal) => {
 
     try {
       // Close the BullMQ queue instance connection
-      await queue.close();
+      await Promise.all([queue.close(), queueEvents.close(), deadLetterQueue.close(), redisClient.quit()]);
       logger.info({ event: 'queue_connection_closed' }, 'BullMQ queue connection closed.');
       process.exit(0);
     } catch (err) {

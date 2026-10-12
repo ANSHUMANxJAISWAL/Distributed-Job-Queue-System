@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NexusQueue // Cluster Control</title>
+  <meta name="description" content="Production-grade distributed job queue system with real-time cluster telemetry, worker orchestration, and DLQ management.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Space+Mono:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+  <!-- Scanline overlay -->
+  <div class="scanline-overlay" aria-hidden="true"></div>
+
+  <!-- Animated grid -->
+  <div class="grid-bg" aria-hidden="true"></div>
+
+  <!-- Floating orbs -->
+  <div class="orb orb-1" aria-hidden="true"></div>
+  <div class="orb orb-2" aria-hidden="true"></div>
+  <div class="orb orb-3" aria-hidden="true"></div>
+
+  <!-- Canvas interactive constellation background -->
+  <canvas id="bg-canvas" class="bg-canvas" aria-hidden="true"></canvas>
+
+  <!-- ═══ TOPBAR ═══ -->
+  <header class="topbar">
+    <div class="topbar-inner">
+
+      <div class="brand">
+        <div class="brand-glyph">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">NexusQueue<span class="brand-slash"> //</span></div>
+          <div class="brand-sub">CLUSTER CONTROL SYSTEM</div>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <div class="sys-clock" id="sys-clock">--:--:--</div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="cluster-pill" id="health-box">
+          <span class="pulse-dot" id="pulse-dot"></span>
+          <span id="cluster-status-text">INITIALIZING</span>
+          <span class="latency-tag" id="redis-latency-badge">-- ms</span>
+        </div>
+        <span class="version-tag" id="app-version">v1.0.0</span>
+        <button class="pill-btn-outline" id="btn-toggle-refresh">
+          <span class="btn-icon">⬡</span>
+          <span id="refresh-state-label">LIVE</span>
+        </button>
+        <div class="ext-links">
+          <a href="/admin/queues" target="_blank" rel="noopener noreferrer" class="ext-link active-link" id="link-bull-board">BULL UI ↗</a>
+          <a href="http://localhost:9090" target="_blank" rel="noopener noreferrer" class="ext-link" id="link-prometheus">PROM ↗</a>
+          <a href="/metrics" target="_blank" rel="noopener noreferrer" class="ext-link" id="link-metrics">METRICS ↗</a>
+        </div>
+      </div>
+
+    </div>
+  </header>
+
+  <!-- ═══ HERO / TELEMETRY OVERVIEW ═══ -->
+  <section class="hero-strip">
+    <div class="hero-content">
+      <div class="hero-tag">
+        <span class="live-beacon"><span class="beacon-ring"></span><span class="beacon-core"></span></span>
+        DISTRIBUTED CLUSTER TELEMETRY // REAL-TIME ORCHESTRATION
+      </div>
+      <h1 class="hero-headline">Resilient Async Job Pipeline</h1>
+      <p class="hero-desc">High-throughput task queue orchestrated with Redis 7 &amp; BullMQ, self-healing circuit breakers, dynamic thread autoscaling, and isolated dead-letter archival.</p>
+    </div>
+    <div class="hero-pipeline-preview" id="hero-pipeline-anim">
+      <div class="pipeline-flow-tracker">
+        <div class="pipe-step" data-step="api">
+          <span class="pipe-icon">⚡</span>
+          <div class="pipe-info">
+            <span class="pipe-name">INGEST API</span>
+            <span class="pipe-status active" id="pipe-api-status">PORT 3000</span>
+          </div>
+        </div>
+        <div class="pipe-stream"><div class="pipe-pulse"></div><div class="pipe-packet"></div></div>
+        <div class="pipe-step" data-step="redis">
+          <span class="pipe-icon">⬡</span>
+          <div class="pipe-info">
+            <span class="pipe-name">REDIS QUEUE</span>
+            <span class="pipe-status active" id="pipe-redis-status">NOMINAL</span>
+          </div>
+        </div>
+        <div class="pipe-stream"><div class="pipe-pulse"></div><div class="pipe-packet"></div></div>
+        <div class="pipe-step" data-step="worker">
+          <span class="pipe-icon">◈</span>
+          <div class="pipe-info">
+            <span class="pipe-name">WORKER CLUSTER</span>
+            <span class="pipe-status active" id="pipe-worker-status">5-20 THREADS</span>
+          </div>
+        </div>
+        <div class="pipe-stream"><div class="pipe-pulse"></div><div class="pipe-packet"></div></div>
+        <div class="pipe-step" data-step="dlq">
+          <span class="pipe-icon">▲</span>
+          <div class="pipe-info">
+            <span class="pipe-name">METRICS / DLQ</span>
+            <span class="pipe-status" id="pipe-dlq-status">PORT 9090</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ STAT GRID ═══ -->
+  <section class="stat-grid">
+
+    <div class="stat-tile" data-accent="lime">
+      <div class="tile-header-wrap">
+        <div class="tile-label">WORKER CONCURRENCY</div>
+        <span class="live-dot-mini"></span>
+      </div>
+      <div class="tile-val" id="val-worker-concurrency">0<span class="tile-max">/20</span></div>
+      <div class="tile-bar-wrap">
+        <div class="tile-bar" id="concurrency-bar" style="width:0%"></div>
+      </div>
+      <canvas class="tile-sparkline" id="sparkline-concurrency" width="220" height="32" aria-hidden="true"></canvas>
+      <div class="tile-foot">AUTO-SCALING 5 → 20 THREADS</div>
+    </div>
+
+    <div class="stat-tile" data-accent="cyan">
+      <div class="tile-header-wrap">
+        <div class="tile-label">CIRCUIT BREAKER</div>
+        <span class="live-dot-mini cyan"></span>
+      </div>
+      <div class="tile-val tile-cb" id="val-circuit-breaker">CLOSED</div>
+      <div class="tile-cb-ring" id="cb-ring"></div>
+      <div class="tile-foot" id="circuit-desc">FAULT ISOLATION ARMED</div>
+    </div>
+
+    <div class="stat-tile" data-accent="amber">
+      <div class="tile-header-wrap">
+        <div class="tile-label">QUEUE BACKLOG</div>
+        <span class="live-dot-mini amber"></span>
+      </div>
+      <div class="tile-val" id="val-waiting-count">0</div>
+      <div class="priority-pips">
+        <span class="prio-pip high" id="cnt-high-priority">0 H</span>
+        <span class="prio-pip mid" id="cnt-norm-priority">0 N</span>
+        <span class="prio-pip low" id="cnt-low-priority">0 L</span>
+      </div>
+      <canvas class="tile-sparkline" id="sparkline-backlog" width="220" height="32" aria-hidden="true"></canvas>
+      <div class="tile-foot">JOBS PENDING EXECUTION</div>
+    </div>
+
+    <div class="stat-tile" data-accent="violet">
+      <div class="tile-header-wrap">
+        <div class="tile-label">COMPLETED</div>
+        <span class="live-dot-mini violet"></span>
+      </div>
+      <div class="tile-val" id="val-completed-count">0</div>
+      <div class="tile-foot" id="system-uptime">UPTIME: --</div>
+    </div>
+
+    <div class="stat-tile" data-accent="rose">
+      <div class="tile-header-wrap">
+        <div class="tile-label">DEAD LETTER QUEUE</div>
+        <span class="live-dot-mini rose"></span>
+      </div>
+      <div class="tile-val" id="val-dlq-count">0</div>
+      <div class="tile-foot">
+        <button class="mini-action" id="btn-view-dlq-tab">INSPECT DLQ →</button>
+      </div>
+    </div>
+
+  </section>
+
+  <!-- ═══ MAIN WORKSPACE ═══ -->
+  <main class="workspace">
+
+    <!-- Tab nav -->
+    <nav class="tabnav" aria-label="Workspace sections">
+      <button class="tabnav-btn active" data-tab="tab-monitor" id="tab-btn-monitor">
+        <span class="tab-icon">▦</span> QUEUE EXPLORER
+      </button>
+      <button class="tabnav-btn" data-tab="tab-dispatch" id="tab-btn-dispatch">
+        <span class="tab-icon">⊕</span> DISPATCH JOB
+      </button>
+      <button class="tabnav-btn" data-tab="tab-dlq" id="tab-btn-dlq">
+        <span class="tab-icon">⚠</span> DEAD ARCHIVE
+        <span class="tabcount" id="dlq-tab-counter">0</span>
+      </button>
+      <button class="tabnav-btn" data-tab="tab-architecture" id="tab-btn-arch">
+        <span class="tab-icon">◈</span> TOPOLOGY
+      </button>
+      <div class="tabnav-line"></div>
+    </nav>
+
+    <!-- ─── Tab 1: Queue Explorer ─── -->
+    <section class="tabpane active" id="tab-monitor">
+      <div class="pane-header">
+        <div class="state-chips" id="state-filters">
+          <button class="chip active" data-state="waiting" id="chip-waiting">WAITING <em id="chip-cnt-waiting">0</em></button>
+          <button class="chip" data-state="active" id="chip-active">ACTIVE <em id="chip-cnt-active">0</em></button>
+          <button class="chip" data-state="completed" id="chip-completed">COMPLETED <em id="chip-cnt-completed">0</em></button>
+          <button class="chip" data-state="failed" id="chip-failed">FAILED <em id="chip-cnt-failed">0</em></button>
+          <button class="chip" data-state="delayed" id="chip-delayed">DELAYED <em id="chip-cnt-delayed">0</em></button>
+        </div>
+        <button class="btn-ghost" id="btn-manual-refresh-jobs">⟳ REFRESH</button>
+      </div>
+
+      <div class="table-frame">
+        <table class="data-table" id="jobs-table">
+          <thead>
+            <tr>
+              <th>JOB ID</th>
+              <th>TYPE</th>
+              <th>STATE</th>
+              <th>ATTEMPTS</th>
+              <th>PROGRESS</th>
+              <th>CREATED</th>
+              <th class="right">ACTIONS</th>
+            </tr>
+          </thead>
+          <tbody id="jobs-table-body">
+            <tr><td colspan="7" class="empty-cell"><div class="spinner-ring"></div><span>QUERYING REDIS…</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ─── Tab 2: Dispatch Job ─── -->
+    <section class="tabpane" id="tab-dispatch">
+      <div class="dispatch-grid">
+
+        <div class="templates-col">
+          <div class="col-header">// QUICK TEMPLATES</div>
+          <div class="tpl-list">
+
+            <button class="tpl-item" data-template="email" id="tpl-email">
+              <span class="tpl-sig">01</span>
+              <div class="tpl-body">
+                <div class="tpl-name">EMAIL DISPATCH</div>
+                <div class="tpl-sig-fields">to · subject · templateId</div>
+              </div>
+              <span class="tpl-arrow">→</span>
+            </button>
+
+            <button class="tpl-item" data-template="report" id="tpl-report">
+              <span class="tpl-sig">02</span>
+              <div class="tpl-body">
+                <div class="tpl-name">ANALYTICS REPORT</div>
+                <div class="tpl-sig-fields">reportType · format · dateRange</div>
+              </div>
+              <span class="tpl-arrow">→</span>
+            </button>
+
+            <button class="tpl-item" data-template="export" id="tpl-export">
+              <span class="tpl-sig">03</span>
+              <div class="tpl-body">
+                <div class="tpl-name">DATA EXPORT</div>
+                <div class="tpl-sig-fields">dataset · format · destination</div>
+              </div>
+              <span class="tpl-arrow">→</span>
+            </button>
+
+            <button class="tpl-item tpl-stress" data-template="stress" id="tpl-stress">
+              <span class="tpl-sig">⚡</span>
+              <div class="tpl-body">
+                <div class="tpl-name">BURST TEST × 5</div>
+                <div class="tpl-sig-fields">stress · autoscaler · throughput</div>
+              </div>
+              <span class="tpl-arrow">→</span>
+            </button>
+
+          </div>
+        </div>
+
+        <div class="form-col">
+          <div class="dispatch-card">
+            <div class="card-header">// ENQUEUE BACKGROUND TASK</div>
+            <form id="job-dispatch-form">
+
+              <div class="field-row">
+                <div class="field">
+                  <label for="input-job-type">JOB TYPE</label>
+                  <select id="input-job-type" required>
+                    <option value="email">email</option>
+                    <option value="report">report</option>
+                    <option value="dataExport">dataExport</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="input-priority">PRIORITY</label>
+                  <select id="input-priority" required>
+                    <option value="NORMAL" selected>NORMAL</option>
+                    <option value="HIGH">HIGH — Urgent</option>
+                    <option value="LOW">LOW — Batch</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="input-user-id">USER / TENANT ID</label>
+                <input type="text" id="input-user-id" value="usr_admin_42" placeholder="e.g. user_alpha_89" required>
+              </div>
+
+              <div class="field">
+                <div class="field-header-row">
+                  <label for="input-payload">PAYLOAD — JSON</label>
+                  <span class="json-badge" id="json-valid-indicator">VALID</span>
+                </div>
+                <textarea id="input-payload" rows="7" spellcheck="false" required>{
+  "to": "alex@enterprise.cloud",
+  "subject": "System Upgrade &amp; Scheduled Maintenance",
+  "templateId": "tpl_cluster_notice_v2"
+}</textarea>
+              </div>
+
+              <button type="submit" class="btn-dispatch" id="btn-submit-job">
+                <span>DISPATCH TO QUEUE</span>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+              </button>
+
+            </form>
+
+            <div id="dispatch-result-box" class="result-box hidden"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ─── Tab 3: DLQ Archive ─── -->
+    <section class="tabpane" id="tab-dlq">
+      <div class="pane-header">
+        <div>
+          <div class="col-header">// DEAD LETTER ARCHIVE</div>
+          <div class="pane-sub">Jobs that exhausted all 5 retry attempts with jittered exponential backoff</div>
+        </div>
+        <button class="btn-ghost" id="btn-refresh-dlq">⟳ REFRESH DLQ</button>
+      </div>
+      <div class="table-frame">
+        <table class="data-table" id="dlq-table">
+          <thead>
+            <tr>
+              <th>ENTRY ID</th>
+              <th>ORIGIN ID</th>
+              <th>TASK TYPE</th>
+              <th>FAILURE REASON</th>
+              <th>ATTEMPTS</th>
+              <th>FAILED AT</th>
+              <th class="right">ACTION</th>
+            </tr>
+          </thead>
+          <tbody id="dlq-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ─── Tab 4: Architecture ─── -->
+    <section class="tabpane" id="tab-architecture">
+      <div class="arch-wrapper">
+        <div class="arch-title">// SYSTEM TOPOLOGY &amp; RESILIENCY STACK</div>
+        <div class="arch-subtitle">Containerized microservices with automated circuit protection and adaptive worker scaling</div>
+
+        <div class="topology">
+          <div class="topo-node" data-color="lime" data-node-key="api" id="node-api">
+            <div class="node-num">01</div>
+            <div class="node-glyph">⚡</div>
+            <div class="node-name">EXPRESS API</div>
+            <div class="node-meta">Port 3000 · ESM Node 20</div>
+            <ul class="node-list">
+              <li>Trace-ID Correlation</li>
+              <li>Zod Payload Validation</li>
+              <li>Live Priority Re-routing</li>
+              <li>Rate Limiting Layer</li>
+            </ul>
+          </div>
+
+          <div class="topo-connector">
+            <div class="connector-line"></div>
+            <div class="connector-packet p1"></div>
+            <div class="connector-packet p1-rev"></div>
+            <div class="connector-label">TCP / BullMQ</div>
+          </div>
+
+          <div class="topo-node central-node" data-color="red" data-node-key="redis" id="node-redis">
+            <div class="node-num">02</div>
+            <div class="node-glyph">⬡</div>
+            <div class="node-name">REDIS 7 + BULLMQ</div>
+            <div class="node-meta">Port 6379 · Atomic State</div>
+            <ul class="node-list">
+              <li>3-Tier Priority Queues</li>
+              <li>Exp. Backoff + Jitter</li>
+              <li>Isolated DLQ Storage</li>
+              <li>Worker Telemetry Hashes</li>
+            </ul>
+          </div>
+
+          <div class="topo-connector">
+            <div class="connector-line"></div>
+            <div class="connector-packet p2"></div>
+            <div class="connector-packet p2-rev"></div>
+            <div class="connector-label">BLOCKING POP</div>
+          </div>
+
+          <div class="topo-node" data-color="cyan" data-node-key="worker" id="node-worker">
+            <div class="node-num">03</div>
+            <div class="node-glyph">◈</div>
+            <div class="node-name">WORKER CLUSTER</div>
+            <div class="node-meta">Adaptive 5–20 Threads</div>
+            <ul class="node-list">
+              <li>Opossum Circuit Breaker</li>
+              <li>Auto-scale on load &gt; 50</li>
+              <li>Graceful SIGINT drain</li>
+              <li>Redis telemetry push</li>
+            </ul>
+          </div>
+
+          <div class="topo-connector">
+            <div class="connector-line"></div>
+            <div class="connector-packet p3"></div>
+            <div class="connector-label">SCRAPE / 15s</div>
+          </div>
+
+          <div class="topo-node" data-color="violet" data-node-key="prom" id="node-prom">
+            <div class="node-num">04</div>
+            <div class="node-glyph">▲</div>
+            <div class="node-name">PROMETHEUS</div>
+            <div class="node-meta">Port 9090 · 9121</div>
+            <ul class="node-list">
+              <li>15s Automated Scraping</li>
+              <li>Queue Depth Histograms</li>
+              <li>Worker Slot Utilization</li>
+              <li>Redis Ops / sec</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Live Node Telemetry HUD -->
+        <div class="topo-hud" id="topo-hud">
+          <div class="hud-header">
+            <div class="hud-left">
+              <span class="hud-pulse"></span>
+              <span class="hud-title">// NODE TELEMETRY INSPECTOR</span>
+            </div>
+            <span class="hud-tip">[ CLICK ANY NODE TO INSPECT SUBSYSTEM ]</span>
+          </div>
+          <div class="hud-body" id="topo-hud-body">
+            <div class="hud-metric">
+              <span class="hud-label">TARGET COMPONENT</span>
+              <span class="hud-val" id="hud-node-name">REDIS 7 + BULLMQ</span>
+            </div>
+            <div class="hud-metric">
+              <span class="hud-label">SUBSYSTEM STATUS</span>
+              <span class="hud-val status-live" id="hud-node-status">ACTIVE // SYNCHRONIZED</span>
+            </div>
+            <div class="hud-metric">
+              <span class="hud-label">TELEMETRY LINK</span>
+              <span class="hud-val" id="hud-node-latency">&lt; 1 ms (ATOMIC IN-MEMORY)</span>
+            </div>
+            <div class="hud-metric">
+              <span class="hud-label">ROLE SPECIFICATION</span>
+              <span class="hud-val" id="hud-node-detail">PERSISTENT AOF + RDB SNAPSHOTS</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="arch-notes">
+          <div class="arch-note">
+            <div class="note-label">CIRCUIT BREAKER</div>
+            <p>Trips open when error rate surpasses <strong>50%</strong> across 10 sampled jobs. Failed jobs are re-queued with a <strong>60s quarantine delay</strong> — preventing cascading downstream failures while preserving at-least-once delivery guarantees.</p>
+          </div>
+          <div class="arch-note">
+            <div class="note-label">AUTO-SCALING LOOP</div>
+            <p>Worker concurrency evaluates every <strong>10 seconds</strong>. Scales up to <strong>20 threads</strong> when backlog exceeds 50 tasks. Scales down to <strong>5 threads</strong> when load drops below 10 — optimizing memory footprint dynamically.</p>
+          </div>
+          <div class="arch-note">
+            <div class="note-label">SEPARATE DLQ DESIGN</div>
+            <p>Rather than polluting the main queue's failed set, permanently exhausted jobs are isolated in a dedicated <strong>deadLetterQueue</strong> — enabling auditable inspection and one-click replay via the <code>/jobs/dead/:id/replay</code> endpoint.</p>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ═══ JOB DETAIL MODAL ═══ -->
+  <div class="modal-bg hidden" id="job-modal-backdrop">
+    <div class="modal-box">
+      <div class="modal-top">
+        <div class="modal-title-group">
+          <span class="modal-label">JOB DETAIL</span>
+          <span class="modal-id-chip" id="modal-job-id">#--</span>
+        </div>
+        <button class="modal-close" id="btn-close-modal">✕</button>
+      </div>
+      <div class="modal-content" id="modal-job-content"></div>
+    </div>
+  </div>
+
+  <!-- ═══ PRIORITY MODAL ═══ -->
+  <div class="modal-bg hidden" id="priority-modal-backdrop">
+    <div class="modal-box modal-sm">
+      <div class="modal-top">
+        <span class="modal-label">REPRIORITIZE JOB</span>
+        <button class="modal-close" id="btn-close-priority-modal">✕</button>
+      </div>
+      <div class="modal-content">
+        <p class="modal-desc">Dynamically re-route a waiting job in the Redis BullMQ queue:</p>
+        <div class="field" style="margin-top:1.25rem">
+          <label for="select-new-priority">NEW PRIORITY LEVEL</label>
+          <select id="select-new-priority">
+            <option value="HIGH">HIGH — Urgent</option>
+            <option value="NORMAL">NORMAL — Standard</option>
+            <option value="LOW">LOW — Batch</option>
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button class="btn-ghost" id="btn-cancel-priority">CANCEL</button>
+          <button class="btn-dispatch" id="btn-confirm-priority" style="width:auto;padding:0.65rem 1.5rem">APPLY</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ TOAST RACK ═══ -->
+  <div id="toast-container"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
