@@ -4,13 +4,25 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NexusQueue // Cluster Control</title>
-  <meta name="description" content="Production-grade distributed job queue system with real-time cluster telemetry, worker orchestration, and DLQ management.">
+  <meta name="description" content="Distributed job queue dashboard with worker telemetry, priority queues, and dead-letter job management.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Space+Mono:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+
+  <section class="auth-gate hidden" id="auth-gate" aria-labelledby="auth-title">
+    <form class="auth-card" id="auth-form">
+      <p class="auth-kicker">NEXUSQUEUE // ADMIN ACCESS</p>
+      <h1 id="auth-title">Connect to your queue</h1>
+      <p>Enter the <code>ADMIN_API_KEY</code> configured for this deployment.</p>
+      <label for="auth-api-key">ADMIN API KEY</label>
+      <input id="auth-api-key" type="password" autocomplete="current-password" required>
+      <p class="auth-error hidden" id="auth-error" role="alert"></p>
+      <button class="btn-dispatch" type="submit">CONNECT</button>
+    </form>
+  </section>
 
   <!-- Scanline overlay -->
   <div class="scanline-overlay" aria-hidden="true"></div>
@@ -150,6 +162,7 @@
         <span class="prio-pip high" id="cnt-high-priority">0 H</span>
         <span class="prio-pip mid" id="cnt-norm-priority">0 N</span>
         <span class="prio-pip low" id="cnt-low-priority">0 L</span>
+        <span class="prio-pip" id="cnt-unprioritized">0 U</span>
       </div>
       <canvas class="tile-sparkline" id="sparkline-backlog" width="220" height="32" aria-hidden="true"></canvas>
       <div class="tile-foot">JOBS PENDING EXECUTION</div>
@@ -432,7 +445,7 @@
             <div class="node-meta">Port 9090 · 9121</div>
             <ul class="node-list">
               <li>15s Automated Scraping</li>
-              <li>Queue Depth Histograms</li>
+              <li>Priority Queue Depth</li>
               <li>Worker Slot Utilization</li>
               <li>Redis Ops / sec</li>
             </ul>
@@ -471,7 +484,7 @@
         <div class="arch-notes">
           <div class="arch-note">
             <div class="note-label">CIRCUIT BREAKER</div>
-            <p>Trips open when error rate surpasses <strong>50%</strong> across 10 sampled jobs. Failed jobs are re-queued with a <strong>60s quarantine delay</strong> — preventing cascading downstream failures while preserving at-least-once delivery guarantees.</p>
+            <p>Trips when the failure rate exceeds <strong>50%</strong> after at least five executions. Jobs arriving while open are moved to a <strong>60s delay</strong> so the queue can recover without completing duplicate work.</p>
           </div>
           <div class="arch-note">
             <div class="note-label">AUTO-SCALING LOOP</div>

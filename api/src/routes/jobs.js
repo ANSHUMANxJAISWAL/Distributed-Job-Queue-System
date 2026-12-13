@@ -1,35 +1,29 @@
 // FILE: api/src/routes/jobs.js
 import { Router } from 'express';
 import { Job } from 'bullmq';
-import Redis from 'ioredis';
 import client from 'prom-client';
-import { queue, deadLetterQueue, PRIORITIES } from '../queues/jobQueue.js';
+import { queue, deadLetterQueue, PRIORITIES, getWaitingPriorityCounts } from '../queues/jobQueue.js';
 import { rateLimiter } from '../middleware/rateLimiter.js';
 import { validateJobPayload } from '../schemas/jobSchemas.js';
 import { logger } from '../logger.js';
+import { createHash, randomUUID } from 'crypto';
 import fs from 'fs';
-import path from 'path';
+import { fileURLToPath } from 'url';
+import { redisClient } from '../redisConfig.js';
+import { isApiKeyValid } from '../middleware/apiKeyAuth.js';
 
 // Read package version for health check
-const packageJsonPath = path.resolve(process.cwd(), 'package.json');
+const packageJsonPath = fileURLToPath(new URL('../../package.json', import.meta.url));
 const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
 
 const router = Router();
-
-// Standing Redis connection for querying metrics
-const redisHost = process.env.REDIS_HOST || 'localhost';
-const redisPort = parseInt(process.env.REDIS_PORT || '6379', 10);
-export const redisClient = new Redis({
-  host: redisHost,
-  port: redisPort,
-});
 
 // --- Prometheus Metrics Registry & Definitions ---
 const registry = new client.Registry();
 
 const queueDepthMetric = new client.Gauge({
   name: 'queue_depth_total',
-  help: 'Total number of waiting jobs in the queue per priority',
+  help: 'Number of waiting jobs in the queue by priority tier',
   labelNames: ['queue', 'priority'],
   registers: [registry],
 });
@@ -82,23 +76,14 @@ const workerConcurrencyMetric = new client.Gauge({
  */
 export async function metricsHandler(req, res) {
   try {
-    // 1. Gather queue depths from BullMQ
-    const waitingJobs = await queue.getJobs(['waiting']);
-    let highCount = 0, normalCount = 0, lowCount = 0;
-
-    for (const job of waitingJobs) {
-      const p = job.opts.priority;
-      if (p === PRIORITIES.HIGH) highCount++;
-      else if (p === PRIORITIES.LOW) lowCount++;
-      else normalCount++;
-    }
-
-    queueDepthMetric.set({ queue: 'jobQueue', priority: 'HIGH' }, highCount);
-    queueDepthMetric.set({ queue: 'jobQueue', priority: 'NORMAL' }, normalCount);
-    queueDepthMetric.set({ queue: 'jobQueue', priority: 'LOW' }, lowCount);
+    const priorityCounts = await getWaitingPriorityCounts();
+    queueDepthMetric.set({ queue: 'jobQueue', priority: 'HIGH' }, priorityCounts.high);
+    queueDepthMetric.set({ queue: 'jobQueue', priority: 'NORMAL' }, priorityCounts.normal);
+    queueDepthMetric.set({ queue: 'jobQueue', priority: 'LOW' }, priorityCounts.low);
+    queueDepthMetric.set({ queue: 'jobQueue', priority: 'UNPRIORITIZED' }, priorityCounts.unprioritized);
 
     // 2. Fetch and aggregate metrics from worker Redis hashes
-    const workerKeys = await redisClient.keys('metrics:worker:*');
+    const workerKeys = await scanKeys('metrics:worker:*');
     
     // Reset all worker-reported metrics before refilling to avoid stale data
     jobsCompletedMetric.reset();
@@ -123,7 +108,7 @@ export async function metricsHandler(req, res) {
       // Record active concurrency per worker
       const isFresh = Date.now() - Number(workerData.last_seen || 0) <= 15000;
       const activeCount = isFresh ? parseInt(workerData.concurrency_active || '0', 10) : 0;
-      workerConcurrencyMetric.set({ workerId }, activeCount);
+      if (isFresh) workerConcurrencyMetric.set({ workerId }, activeCount);
 
       // Parse individual metrics
       for (const [field, valueStr] of Object.entries(workerData)) {
@@ -178,7 +163,7 @@ export async function metricsHandler(req, res) {
     res.send(await registry.metrics());
   } catch (err) {
     logger.error({ event: 'metrics_fetch_error', error: err.message }, 'Failed to compile Prometheus metrics');
-    res.status(500).json({ error: `Metrics error: ${err.message}` });
+    res.status(500).json({ error: 'Metrics temporarily unavailable.' });
   }
 }
 
@@ -193,6 +178,10 @@ router.post('/', rateLimiter, async (req, res) => {
   }
   if (typeof type !== 'string' || !type) {
     return res.status(400).json({ error: 'type is required' });
+  }
+  const idempotencyKey = req.get('Idempotency-Key');
+  if (idempotencyKey && !/^[\w.-]{1,128}$/.test(idempotencyKey)) {
+    return res.status(400).json({ error: 'Idempotency-Key must contain 1–128 letters, numbers, dots, underscores, or hyphens.' });
   }
 
   const resolvedPriority = PRIORITIES[String(priority).toUpperCase()];
@@ -213,14 +202,18 @@ router.post('/', rateLimiter, async (req, res) => {
     const job = await queue.add(
       type,
       { userId, payload: validatedPayload, traceId: req.traceId },
-      { priority: resolvedPriority }
+      {
+        priority: resolvedPriority,
+        ...(idempotencyKey && {
+          jobId: `request-${createHash('sha256').update(`${userId}:${idempotencyKey}`).digest('hex')}`,
+        }),
+      }
     );
 
     logger.info({
       event: 'job_enqueued',
       traceId: req.traceId,
       jobId: job.id,
-      userId,
       jobType: type,
     }, `Job ${job.id} enqueued successfully.`);
 
@@ -245,8 +238,10 @@ router.post('/', rateLimiter, async (req, res) => {
       });
     }
 
-    const statusCode = err.status || 500;
-    return res.status(statusCode).json({ error: err.message });
+    if (err.status === 400 || err.status === 422) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    return respondInternalError(res, err, 'job_enqueue_failed', req);
   }
 });
 
@@ -293,7 +288,7 @@ router.patch('/:id/priority', async (req, res) => {
       message: `Job ${id} priority successfully changed.`,
     });
   } catch (err) {
-    return res.status(500).json({ error: `Failed to change priority: ${err.message}` });
+    return respondInternalError(res, err, 'job_priority_update_failed', req);
   }
 });
 
@@ -317,7 +312,7 @@ router.get('/dead', async (req, res) => {
     }));
     return res.json({ success: true, data: formatted });
   } catch (err) {
-    return res.status(500).json({ error: `Failed to fetch DLQ: ${err.message}` });
+    return respondInternalError(res, err, 'dlq_fetch_failed', req);
   }
 });
 
@@ -326,8 +321,14 @@ router.get('/dead', async (req, res) => {
  */
 router.post('/dead/:id/replay', async (req, res) => {
   const { id } = req.params;
+  const lockKey = `dlq:replay-lock:${id}`;
+  const lockToken = randomUUID();
+  let lockAcquired = false;
 
   try {
+    lockAcquired = (await redisClient.set(lockKey, lockToken, 'EX', 30, 'NX')) === 'OK';
+    if (!lockAcquired) return res.status(409).json({ error: 'This DLQ job is already being replayed.' });
+
     let job = await deadLetterQueue.getJob(id);
     if (!job) {
       job = await deadLetterQueue.getJob(`dead-${id}`);
@@ -345,7 +346,7 @@ router.post('/dead/:id/replay', async (req, res) => {
       failedData.data,
       {
         priority: PRIORITIES.HIGH,
-        jobId: `${failedData.originalJobId}-replay`,
+        jobId: `replay-${createHash('sha256').update(String(job.id)).digest('hex')}`,
       }
     );
 
@@ -365,7 +366,16 @@ router.post('/dead/:id/replay', async (req, res) => {
       jobId: replayed.id,
     });
   } catch (err) {
-    return res.status(500).json({ error: `Failed to replay job: ${err.message}` });
+    return respondInternalError(res, err, 'dlq_replay_failed', req);
+  } finally {
+    if (lockAcquired) {
+      await redisClient.eval(
+        "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+        1,
+        lockKey,
+        lockToken,
+      ).catch(err => logger.error({ event: 'dlq_replay_unlock_failed', error: err.message }));
+    }
   }
 });
 
@@ -395,7 +405,7 @@ router.get('/:id', async (req, res) => {
       timestamp: new Date(job.timestamp).toISOString(),
     });
   } catch (err) {
-    return res.status(500).json({ error: `Failed to fetch job: ${err.message}` });
+    return respondInternalError(res, err, 'job_fetch_failed', req);
   }
 });
 
@@ -435,7 +445,7 @@ router.get('/', async (req, res) => {
       data: formattedJobs,
     });
   } catch (err) {
-    return res.status(500).json({ error: `Failed to list jobs: ${err.message}` });
+    return respondInternalError(res, err, 'jobs_list_failed', req);
   }
 });
 
@@ -457,13 +467,25 @@ export async function healthHandler(req, res) {
     status = 'down';
   }
 
+  if (!isApiKeyValid(req)) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(status === 'down' ? 503 : 200).json({
+      status,
+      uptime,
+      redis: { connected: redisConnected, latencyMs: redisLatencyMs },
+    });
+  }
+
   // Get queue counts
   let jobQueueCounts = { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0 };
+  let priorityCounts = { high: 0, normal: 0, low: 0, unprioritized: 0 };
   let dlqTotal = 0;
 
   if (redisConnected) {
     try {
       jobQueueCounts = await queue.getJobCounts('waiting', 'active', 'completed', 'failed', 'delayed');
+      priorityCounts = await getWaitingPriorityCounts();
+      jobQueueCounts.waiting = Object.values(priorityCounts).reduce((sum, value) => sum + value, 0);
       const dlqCounts = await deadLetterQueue.getJobCounts();
       dlqTotal = (dlqCounts.waiting || 0) + (dlqCounts.active || 0) + (dlqCounts.completed || 0) + (dlqCounts.failed || 0) + (dlqCounts.delayed || 0);
     } catch (err) {
@@ -477,7 +499,7 @@ export async function healthHandler(req, res) {
 
   if (redisConnected) {
     try {
-      const workerKeys = await redisClient.keys('metrics:worker:*');
+    const workerKeys = await scanKeys('metrics:worker:*');
       
       let anyOpen = false;
       let anyHalfOpen = false;
@@ -514,7 +536,7 @@ export async function healthHandler(req, res) {
     }
   }
 
-  return res.status(status === 'down' ? 503 : 200).json({
+  const details = {
     status,
     uptime,
     redis: {
@@ -523,6 +545,7 @@ export async function healthHandler(req, res) {
     },
     queues: {
       jobQueue: jobQueueCounts,
+      priorityCounts,
       deadLetterQueue: { total: dlqTotal }
     },
     worker: {
@@ -530,13 +553,29 @@ export async function healthHandler(req, res) {
       circuitBreaker,
     },
     version: pkg.version,
-  });
+  };
+
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(status === 'down' ? 503 : 200).json(details);
 }
 
 function parseBoundedInt(value, fallback, min, max) {
   if (value === undefined) return fallback;
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : null;
+}
+
+async function scanKeys(match) {
+  const keys = [];
+  for await (const batch of redisClient.scanStream({ match, count: 200 })) {
+    keys.push(...batch);
+  }
+  return keys;
+}
+
+function respondInternalError(res, err, event, req) {
+  logger.error({ event, traceId: req.traceId, error: err.message, stack: err.stack });
+  return res.status(500).json({ error: 'Internal server error.' });
 }
 
 export default router;

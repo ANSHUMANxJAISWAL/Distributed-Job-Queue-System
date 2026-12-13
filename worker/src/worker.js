@@ -1,29 +1,21 @@
 // FILE: worker/src/worker.js
-import { Worker, delayedError } from 'bullmq';
-import Redis from 'ioredis';
+import { Queue, Worker, delayedError } from 'bullmq';
 import CircuitBreaker from 'opossum';
 import crypto from 'crypto';
 import { processJob } from './processors/jobProcessor.js';
 import { logger } from './logger.js';
 import { startAutoscaler } from './scaler.js';
+import { getRedisConnectionOptions, redisClient } from './redisConfig.js';
 
-const redisHost = process.env.REDIS_HOST || 'localhost';
-const redisPort = parseInt(process.env.REDIS_PORT || '6379', 10);
-
-const connection = {
-  host: redisHost,
-  port: redisPort,
-  maxRetriesPerRequest: null,
-};
-
-// Standalone Redis connection for telemetry reporting
-const redisClient = new Redis({
-  host: redisHost,
-  port: redisPort,
+const connection = getRedisConnectionOptions();
+const deadLetterQueue = new Queue('deadLetterQueue', {
+  connection,
+  defaultJobOptions: { attempts: 1, removeOnFail: false, removeOnComplete: false },
 });
+deadLetterQueue.on('error', err => logger.error({ event: 'dlq_queue_error', error: err.message }));
 
 // Unique identifier for this worker instance
-const workerId = `worker-${crypto.randomUUID().substring(0, 8)}`;
+const workerId = `worker-${crypto.randomUUID()}`;
 
 // Track running jobs manually to calculate active concurrency slots
 let activeCount = 0;
@@ -84,7 +76,7 @@ async function recordJobCompletion(jobType, durationMs) {
 async function recordJobFailure(jobType, failedReason) {
   try {
     const key = `metrics:worker:${workerId}`;
-    const safeReason = failedReason.replace(/[:\s]/g, '_');
+    const safeReason = String(failedReason).split(':', 1)[0].replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64) || 'Error';
     await redisClient.hincrby(key, `failed:${jobType}:${safeReason}`, 1);
   } catch (err) {
     logger.error({ event: 'telemetry_error', error: err.message }, 'Failed to record failure telemetry');
@@ -104,7 +96,6 @@ async function processWithBreaker(job, token) {
     logger.warn({
       event: 'circuit_open',
       jobId: job.id,
-      userId: job.data.userId,
       traceId: job.data.traceId,
     }, 'Circuit breaker is open. Re-queuing task in 60 seconds.');
 
@@ -122,7 +113,6 @@ async function processWithBreaker(job, token) {
     logger.info({
       event: 'job_completed',
       jobId: job.id,
-      userId: job.data.userId,
       traceId: job.data.traceId,
       durationMs: duration,
     }, `Job ${job.id} completed successfully`);
@@ -136,7 +126,6 @@ async function processWithBreaker(job, token) {
     logger.error({
       event: 'job_failed',
       jobId: job.id,
-      userId: job.data.userId,
       traceId: job.data.traceId,
       durationMs: duration,
       error: err.message,
@@ -160,7 +149,6 @@ export function startWorker() {
       logger.info({
         event: 'job_started',
         jobId: job.id,
-        userId: job.data.userId,
         traceId: job.data.traceId,
       }, `Job ${job.id} execution started`);
 
@@ -193,6 +181,26 @@ export function startWorker() {
     }, `Job ${jobId} stalled`);
   });
 
+  // Archive exhausted jobs from the worker process so API downtime cannot
+  // prevent dead-letter capture. The deterministic DLQ ID makes this safe
+  // alongside the API QueueEvents listener.
+  worker.on('failed', async (job, err) => {
+    if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
+    try {
+      await deadLetterQueue.add(job.name, {
+        originalJobId: job.id,
+        name: job.name,
+        data: job.data,
+        failedReason: err?.message || job.failedReason || 'Job failed',
+        attemptsMade: job.attemptsMade,
+        failedAt: new Date().toISOString(),
+      }, { jobId: `dead-${job.id}` });
+      logger.warn({ event: 'job_archived_to_dlq', jobId: job.id, attemptsMade: job.attemptsMade });
+    } catch (archiveError) {
+      logger.error({ event: 'dlq_archive_failed', jobId: job.id, error: archiveError.message });
+    }
+  });
+
   return worker;
 }
 
@@ -200,7 +208,7 @@ export function startWorker() {
 const worker = startWorker();
 
 // Start dynamic autoscaler
-startAutoscaler(worker);
+const stopAutoscaler = startAutoscaler(worker);
 
 logger.info({
   event: 'worker_online',
@@ -240,6 +248,11 @@ const gracefulShutdown = async (signal) => {
   clearInterval(reportingInterval);
 
   try {
+    await stopAutoscaler().catch(err => {
+      logger.error({ event: 'autoscaler_shutdown_failed', error: err.message });
+    });
+    await worker.close();
+    await deadLetterQueue.close();
     // Mark the worker offline but retain its accumulated counters for metrics.
     const key = `metrics:worker:${workerId}`;
     await redisClient.hset(key, {
@@ -248,8 +261,6 @@ const gracefulShutdown = async (signal) => {
       circuit_state: 'closed',
       last_seen: Date.now(),
     });
-
-    await worker.close();
     await redisClient.quit();
 
     logger.info({ event: 'worker_shutdown_complete' }, 'Worker shutdown complete.');

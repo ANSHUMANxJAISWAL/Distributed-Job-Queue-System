@@ -1,18 +1,11 @@
 // FILE: worker/src/scaler.js
 import { Queue } from 'bullmq';
 import { logger } from './logger.js';
-
-const redisHost = process.env.REDIS_HOST || 'localhost';
-const redisPort = parseInt(process.env.REDIS_PORT || '6379', 10);
-
-const connection = {
-  host: redisHost,
-  port: redisPort,
-  maxRetriesPerRequest: null,
-};
+import { getRedisConnectionOptions } from './redisConfig.js';
 
 // Queue instance to query waiting count
-const jobQueue = new Queue('jobQueue', { connection });
+const jobQueue = new Queue('jobQueue', { connection: getRedisConnectionOptions() });
+jobQueue.on('error', err => logger.error({ event: 'autoscaler_queue_error', error: err.message }));
 
 /**
  * Initializes and starts the worker autoscaler interval loop.
@@ -20,7 +13,7 @@ const jobQueue = new Queue('jobQueue', { connection });
  * @param {object} worker - The BullMQ Worker instance to scale.
  */
 export function startAutoscaler(worker) {
-  setInterval(async () => {
+  const interval = setInterval(async () => {
     try {
       const depth = await jobQueue.getWaitingCount();
       const currentConcurrency = worker.concurrency;
@@ -57,4 +50,9 @@ export function startAutoscaler(worker) {
       }, `Autoscaler encountered an error: ${err.message}`);
     }
   }, 10000);
+
+  return async () => {
+    clearInterval(interval);
+    await jobQueue.close();
+  };
 }

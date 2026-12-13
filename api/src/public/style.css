@@ -1675,6 +1675,37 @@ select option { background: var(--surface-2); }
 
 .hidden { display: none !important; }
 
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(5, 6, 8, 0.94);
+  backdrop-filter: blur(12px);
+}
+.auth-card {
+  width: min(100%, 420px);
+  display: grid;
+  gap: 0.85rem;
+  padding: 1.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border-lit);
+  border-radius: var(--r-lg);
+  box-shadow: 0 20px 70px rgba(0, 0, 0, 0.55);
+}
+.auth-kicker, .auth-card label {
+  font: 700 0.65rem var(--mono);
+  letter-spacing: 0.1em;
+  color: var(--lime);
+}
+.auth-card h1 { font-size: 1.35rem; }
+.auth-card p:not(.auth-kicker):not(.auth-error) { color: var(--text-2); font-size: 0.82rem; }
+.auth-card code { color: var(--cyan); }
+.auth-error { color: var(--rose); font-size: 0.8rem; }
+.auth-card .btn-dispatch { margin-top: 0.35rem; }
+
 /* ── Cascading Table Rows ── */
 .data-table tbody tr {
   animation: rowCascade 0.3s cubic-bezier(0.2, 0.9, 0.3, 1) backwards;

@@ -47,6 +47,10 @@ const resultBox       = $('dispatch-result-box');
 const toastRack       = $('toast-container');
 const refreshLabel    = $('refresh-state-label');
 const btnRefresh      = $('btn-toggle-refresh');
+const authGate        = $('auth-gate');
+const authForm        = $('auth-form');
+const authKeyInput    = $('auth-api-key');
+const authError       = $('auth-error');
 
 /* ── preset templates ── */
 const TEMPLATES = {
@@ -68,6 +72,9 @@ const TEMPLATES = {
    BOOT
    ══════════════════════════════════════ */
 document.addEventListener('DOMContentLoaded', () => {
+  if (!['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+    $('link-prometheus')?.classList.add('hidden');
+  }
   tickClock();
   setInterval(tickClock, 1000);
 
@@ -84,9 +91,54 @@ document.addEventListener('DOMContentLoaded', () => {
   initRippleEffect();
   initTopologyInspector();
 
-  refreshAll();
-  startPoll();
+  initializeAuth().then(authenticated => {
+    if (authenticated) {
+      refreshAll();
+      startPoll();
+    }
+  });
 });
+
+async function initializeAuth() {
+  const savedKey = sessionStorage.getItem('nexusqueue-api-key') || '';
+  const savedResponse = await fetch('/auth/check', {
+    headers: savedKey ? { Authorization: `Bearer ${savedKey}` } : {},
+  }).catch(() => null);
+  const savedResult = savedResponse?.ok ? await savedResponse.json().catch(() => null) : null;
+
+  if (savedResult?.authenticated) return true;
+  sessionStorage.removeItem('nexusqueue-api-key');
+  if (savedResult && !savedResult.authRequired) return true;
+
+  authGate.classList.remove('hidden');
+  authForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const candidate = authKeyInput.value.trim();
+    const response = await fetch('/auth/check', {
+      headers: { Authorization: `Bearer ${candidate}` },
+    }).catch(() => null);
+    const result = response?.ok ? await response.json().catch(() => null) : null;
+
+    if (!result?.authenticated) {
+      authError.textContent = response ? 'The API key was rejected.' : 'The server could not be reached.';
+      authError.classList.remove('hidden');
+      return;
+    }
+
+    sessionStorage.setItem('nexusqueue-api-key', candidate);
+    authGate.classList.add('hidden');
+    refreshAll();
+    startPoll();
+  });
+  return false;
+}
+
+function apiFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  const apiKey = sessionStorage.getItem('nexusqueue-api-key');
+  if (apiKey) headers.set('Authorization', `Bearer ${apiKey}`);
+  return fetch(url, { ...options, headers });
+}
 
 /* ── live clock ── */
 function tickClock() {
@@ -126,7 +178,7 @@ async function refreshAll() {
    ══════════════════════════════════════ */
 async function fetchHealth() {
   try {
-    const r = await fetch('/health');
+    const r = await apiFetch('/health');
     if (!r.ok) throw new Error();
     const d = await r.json();
 
@@ -153,8 +205,13 @@ async function fetchHealth() {
 
     // queue counts
     const q = d.queues?.jobQueue || {};
+    const priorityCounts = d.queues?.priorityCounts || {};
     valWaiting.textContent   = q.waiting   || 0;
     valCompleted.textContent = q.completed || 0;
+    cntHigh.textContent = `${priorityCounts.high || 0} H`;
+    cntNorm.textContent = `${priorityCounts.normal || 0} N`;
+    cntLow.textContent = `${priorityCounts.low || 0} L`;
+    $('cnt-unprioritized').textContent = `${priorityCounts.unprioritized || 0} U`;
 
     $('chip-cnt-waiting').textContent   = q.waiting   || 0;
     $('chip-cnt-active').textContent    = q.active    || 0;
@@ -185,7 +242,7 @@ async function fetchHealth() {
 async function fetchJobs(state) {
   const requestId = ++jobsRequestId;
   try {
-    const r = await fetch(`/jobs?state=${state}&limit=20&page=1`);
+    const r = await apiFetch(`/jobs?state=${encodeURIComponent(state)}&limit=20&page=1`);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const d = await r.json();
     if (requestId !== jobsRequestId) return;
@@ -235,7 +292,7 @@ function renderJobs(jobs) {
    ══════════════════════════════════════ */
 async function fetchDlq() {
   try {
-    const r = await fetch('/jobs/dead');
+    const r = await apiFetch('/jobs/dead');
     if (!r.ok) return;
     const d = await r.json();
     renderDlq(d.data || []);
@@ -267,7 +324,7 @@ function renderDlq(items) {
 
 window.replayJob = async function(id) {
   try {
-    const r = await fetch(`/jobs/dead/${encodeURIComponent(id)}/replay`, { method: 'POST' });
+    const r = await apiFetch(`/jobs/dead/${encodeURIComponent(id)}/replay`, { method: 'POST' });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || 'Replay failed');
     toast(`Job re-queued as #${d.jobId}`, 'success');
@@ -284,7 +341,7 @@ window.openJobDetail = async function(id) {
   jobModal.classList.remove('hidden');
 
   try {
-    const r = await fetch(`/jobs/${encodeURIComponent(id)}`);
+    const r = await apiFetch(`/jobs/${encodeURIComponent(id)}`);
     if (!r.ok) throw new Error('Job not found or already removed');
     const j = await r.json();
 
@@ -349,7 +406,7 @@ function initDispatchForm() {
     btn.querySelector('span').textContent = 'ENQUEUING…';
 
     try {
-      const r = await fetch('/jobs', {
+      const r = await apiFetch('/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type, priority, userId, payload })
@@ -402,7 +459,7 @@ async function burstTest() {
     { type:'report',     userId:'usr_stress_5', payload: TEMPLATES.report.payload, priority:'NORMAL' },
   ];
   for (const j of jobs) {
-    await fetch('/jobs', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(j) }).catch(()=>{});
+    await apiFetch('/jobs', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(j) }).catch(()=>{});
   }
   toast('5 tasks dispatched', 'success');
   refreshAll();
@@ -466,7 +523,7 @@ function initModals() {
   $('btn-confirm-priority').addEventListener('click', async () => {
     if (!pendingPrioJob) return;
     try {
-      const r = await fetch(`/jobs/${encodeURIComponent(pendingPrioJob)}/priority`, {
+      const r = await apiFetch(`/jobs/${encodeURIComponent(pendingPrioJob)}/priority`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ priority: selectPrio.value })

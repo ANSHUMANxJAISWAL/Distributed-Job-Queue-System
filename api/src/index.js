@@ -6,14 +6,27 @@ import { fileURLToPath } from 'url';
 import jobsRouter, { healthHandler, metricsHandler } from './routes/jobs.js';
 import { bullBoardRouter } from './bullboard.js';
 import { queue, queueEvents, deadLetterQueue } from './queues/jobQueue.js';
-import { redisClient } from './routes/jobs.js';
+import { redisClient } from './redisConfig.js';
+import { isApiKeyValid, requireApiKey } from './middleware/apiKeyAuth.js';
 import { logger } from './logger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 const port = process.env.PORT || 3000;
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (process.env.NODE_ENV === 'production' && req.secure) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
 
 // Serve static frontend dashboard
 app.use(express.static(path.join(__dirname, 'public')));
@@ -48,16 +61,35 @@ app.use((req, res, next) => {
 });
 
 // Mount Bull Board dashboard
-app.use('/admin/queues', bullBoardRouter);
+app.get('/auth/check', (req, res) => {
+  const authRequired = Boolean(process.env.ADMIN_API_KEY) || process.env.NODE_ENV === 'production';
+  const authenticated = isApiKeyValid(req);
+  res.setHeader('Cache-Control', 'no-store');
+  if (authenticated && process.env.ADMIN_API_KEY) {
+    res.cookie('nexusqueue_session', process.env.ADMIN_API_KEY, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'strict',
+      path: '/',
+      maxAge: 12 * 60 * 60 * 1000,
+    });
+  }
+  return res.status(authenticated ? 200 : 401).json({ authenticated, authRequired });
+});
+
+app.use('/admin/queues', requireApiKey, bullBoardRouter);
 
 // Global health check endpoint
 app.get('/health', healthHandler);
 
 // Global Prometheus metrics endpoint
-app.get('/metrics', metricsHandler);
+app.get('/metrics', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+}, metricsHandler);
 
 // Mount jobs router endpoints
-app.use('/jobs', jobsRouter);
+app.use('/jobs', requireApiKey, jobsRouter);
 
 // Global error handler
 app.use((err, req, res, next) => {
@@ -68,8 +100,9 @@ app.use((err, req, res, next) => {
     stack: err.stack,
   }, `API Error: ${err.message}`);
 
-  res.status(err.status || 500).json({
-    error: err.message || 'Internal Server Error',
+  const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 500 ? err.status : 500;
+  res.status(status).json({
+    error: status === 500 ? 'Internal server error.' : err.message || 'Bad request.',
   });
 });
 

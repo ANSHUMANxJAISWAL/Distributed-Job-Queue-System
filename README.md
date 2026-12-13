@@ -1,7 +1,7 @@
 # FILE: README.md
-# Production-Grade Distributed Job Queue System
+# Distributed Job Queue System
 
-A highly resilient, containerized, and instrumented distributed job queue system designed for high throughput and fault-tolerant background processing. Built with **Node.js (ESM)**, **BullMQ**, **Redis**, and **Express**.
+A containerized job-queue demo with a REST API, BullMQ worker, Redis-compatible datastore, and live dashboard. It demonstrates retries, priority queues, circuit breaking, a dead-letter queue, rate limiting, and queue telemetry.
 
 ## 🏗️ System Architecture
 
@@ -56,6 +56,11 @@ A highly resilient, containerized, and instrumented distributed job queue system
 | `PORT` | `3000` | Port the Express API server listens on inside the container. |
 | `REDIS_HOST` | `redis` | Redis server hostname. Set to `localhost` for host execution and `redis` for Docker Compose. |
 | `REDIS_PORT` | `6379` | Port connection to the Redis service. |
+| `REDIS_URL` | unset | Preferred connection string for managed Redis-compatible services. Supports `redis://` and `rediss://`; takes precedence over host/port. |
+| `REDIS_PASSWORD` | unset | Optional password when using host/port configuration. |
+| `REDIS_TLS` | `false` | Set to `true` to use TLS with host/port configuration. |
+| `ADMIN_API_KEY` | unset | Required in production. Protects job APIs and Bull Board. |
+| `ENABLE_FAILURE_SIMULATION` | `false` | Enables deterministic and random failures for local demos only. |
 | `LOG_LEVEL` | `info` | Minimum log logging level threshold (`fatal` \| `error` \| `warn` \| `info` \| `debug` \| `trace`). |
 
 ---
@@ -74,14 +79,35 @@ docker compose up --build
 ```
 *Once running, the API is accessible at `http://localhost:3000`, the Prometheus server is on `http://localhost:9090`, and the Bull Board dashboard is hosted at `http://localhost:3000/admin/queues`.*
 
+### Local access key
+
+Set `ADMIN_API_KEY` in `.env` before starting the stack. The dashboard prompts for this key once per browser tab. Job APIs and Bull Board require it; `/health` and aggregate Prometheus metrics remain available for service checks and scraping. Use a unique random value for each deployed environment.
+
+## ☁️ Deploy on Render
+
+This repository includes a `render.yaml` Blueprint for the API web service, background worker, and Render Key Value datastore. In Render, create a new Blueprint from this repository and deploy the three services in the same region. The Blueprint wires `REDIS_URL` to the datastore's internal connection string, generates `ADMIN_API_KEY`, enables the `noeviction` queue policy, and configures journal plus snapshot persistence.
+
+After deployment:
+
+1. Open the API web service's Environment page and copy `ADMIN_API_KEY`.
+2. Open the API's `onrender.com` URL and enter the key in the dashboard prompt.
+3. Use that key as a Bearer token for `/jobs` requests. Keep it private.
+
+The Blueprint uses paid service plans, and the 256 MB Key Value plan is required for persistent queue storage. Render documents that free Key Value instances do not persist data and recommends `noeviction` for queues. See [Render Key Value](https://render.com/docs/key-value), [Blueprint YAML](https://render.com/docs/blueprint-spec), and [Docker services](https://render.com/docs/docker).
+
+The current worker processor is a demo simulator: it validates progress flow and returns a simulated result; it does not send email, generate reports, or create exports. Replace `worker/src/processors/jobProcessor.js` with the real integrations before accepting business-critical jobs. Random and deterministic failure injection is disabled unless `ENABLE_FAILURE_SIMULATION=true`.
+
 ---
 
 ## 📡 REST API Reference & CURL Examples
+
+In production, send `Authorization: Bearer $ADMIN_API_KEY` with every `/jobs` request. `POST /jobs` also accepts an optional `Idempotency-Key` header so client retries do not enqueue a duplicate while the original job remains retained.
 
 ### 1. Submit a Job (`POST /jobs`)
 Submit a validated job payload. Supported types: `email`, `report`, `dataExport`. Inject unique `traceId` correlation headers:
 ```bash
 curl -X POST http://localhost:3000/jobs \
+  -H "Authorization: Bearer $ADMIN_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "type": "email",
@@ -136,7 +162,7 @@ curl -X POST http://localhost:3000/jobs/dead/<JOB_ID>/replay
 ```
 
 ### 8. System Status & Health Check (`GET /health`)
-Full diagnostic summary of redis connectivity/latency, queue status, active worker concurrency, and circuit breaker status:
+Public health checks return service and Redis connectivity. Authenticated dashboard requests also include queue status, worker concurrency, and circuit breaker details:
 ```bash
 curl http://localhost:3000/health
 ```
@@ -145,8 +171,10 @@ curl http://localhost:3000/health
 
 ## 🧠 Engineering Decisions
 
-- **Jittered Exponential Backoff Over Linear Retries**: Linear retries exacerbate downstream resource exhaustion (the "thundering herd" problem). I implemented an exponential backoff retry scheme (`attempts: 5, delay: 2000ms`) to spread worker retry intervals dynamically, allowing downstream databases or third-party APIs time to recover from failures.
-- **Worker Circuit Breaker Pattern**: When downstream components fail repeatedly, worker execution should halt to preserve network I/O and processing slots. Using `opossum`, processing operations fail-fast once the error rate exceeds 50% across 10 jobs. In the open circuit state, jobs are captured and gracefully re-queued in Redis with a 60s delay, maintaining "at-least-once" delivery guarantees without overloading resources.
+- **Jittered Exponential Backoff**: Jobs get up to five attempts with a 2-second exponential seed and 50% jitter, reducing synchronized retries when a dependency fails.
+- **Worker Circuit Breaker Pattern**: `opossum` opens after at least five requests when the failure threshold is exceeded. An open circuit moves the current job atomically to a 60-second delay rather than completing a duplicate copy.
 - **Separate DLQ Queue vs BullMQ's Built-In Failed State**: Standard BullMQ keeps failed jobs in the main queue's `failed` set, which quickly becomes cluttered and memory-heavy. I created a dedicated, lightweight `deadLetterQueue` to isolate permanently exhausted jobs. This provides a separate data store for auditable job failures and allows replaying operations via the `/replay` endpoint without corrupting main queue state.
 - **Worker Concurrency Auto-Scaler**: Worker performance demands vary with load spikes. Rather than manual container scaling, I implemented an automated loop in the worker process itself. Every 10 seconds, the worker checks the waiting job count. If load exceeds 50, concurrency increases (up to 20 threads) to process the backlog. When load falls below 10, concurrency scales down to 5 to optimize memory footprint.
-- **prom-client over Custom HTTP Parsing**: Standardizing on Prometheus format (`prom-client` registry) simplifies integration with production monitoring stacks. By utilizing a shared Redis hash structure (`metrics:worker:<workerId>`), the REST API aggregates telemetry across all active workers, enabling a single scraped `/metrics` port that represents the entire cluster state.
+- **prom-client over Custom HTTP Parsing**: A shared Redis hash holds worker counters and active state. The API exposes queue and worker metrics at `/metrics` for scraping.
+
+The worker processor is intentionally simulated: it does not send email, build reports, or create data exports. Add real business handlers and integration credentials before using the queue for customer work.
